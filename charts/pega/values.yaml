@@ -62,6 +62,11 @@ global:
   # Feature is used for Decisioning data flows to fetch data from Kafka or HBase streams
   kerberos: {}
 
+  # Logging configuration
+  logging:
+    # Set to true to include correlationId in log4j2 log patterns for distributed tracing correlation
+    correlationIdEnabled: false
+
   # Set to true to comply with NIST SP 800-53 and NIST SP 800-131.
   # Starting in Pega Platform version '25, highlySecureCryptoModeEnabled has been deprecated in favor of global.fips140_3Mode.
   # Please reference this article for more information:
@@ -551,7 +556,7 @@ pegasearch:
   # Set externalSearchService to true to use the Search and Reporting Service.
   # Refer to the README document to configure SRS as a search functionality provider under this section.
   externalSearchService: false
-  externalURL:
+  externalURL: ""
   srsAuth:
     enabled: false
     url: ""

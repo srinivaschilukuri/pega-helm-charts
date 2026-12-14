@@ -264,6 +264,21 @@ global:
       ----SAMPLE KRB5.CONF----
 ```
 
+## Logging Configuration
+
+Use the `logging` section under `global` to configure log output behavior.
+
+| Parameter | Type | Default | Description |
+|-----------|------|---------|-------------|
+| `global.logging.correlationIdEnabled` | Boolean | `false` | When set to `true`, includes `[%X{traceId}]` in the PegaRULES, PegaBIX, and PegaCLUSTER log4j2 patterns to support distributed tracing correlation. When `false` (default), the log pattern remains unchanged from baseline. |
+
+Example:
+```yaml
+global:
+  logging:
+    correlationIdEnabled: true
+```
+
 ## JDBC Configuration
 
 Use the `jdbc` section  of the values file to specify how to connect to the Pega database. Pega must be installed to this database before deploying on Kubernetes. For more information about supported databases and jdbc driver versions, see the [Platform Support Guide](https://docs.pega.com/bundle/platform/page/platform/deployment/platform-support-guide/platform-support-guide.html) 
@@ -990,7 +1005,7 @@ While Pega includes default configuration files in the Helm charts, the charts p
 Parameter     | Description    | Default value
 ---           | ---       | ---
 `prconfig`    | A complete prconfig.xml file to inject.  | See [prconfig.xml](config/deploy/prconfig.xml).
-`prlog4j2`    | A complete prlog4j2.xml file to inject.  | See [prlog4j2.xml](config/deploy/prlog4j2.xml).
+`prlog4j2`    | A complete prlog4j2.xml template file to inject.  | See [prlog4j2.xml.tmpl](config/deploy/prlog4j2.xml.tmpl).
 `contextXML`  | A complete context.xml template file to inject.  | See [context.xml.tmpl](config/deploy/context.xml.tmpl).
 `serverXML`   | A complete server.xml file to inject  | See [server.xml.tmpl](config/deploy/server.xml.tmpl).
 `webXML`      | A complete web.xml file to inject  | No default provided, but if `config/deploy/web.xml` exists, it will be used as the default.
@@ -1243,7 +1258,7 @@ In addition to being configured at the cluster level, the parameters above that 
 
 You may deploy a Cassandra instance along with Pega.  Cassandra is a separate technology and needs to be independently managed.  When deploying Cassandra, set `cassandra.enabled` to `true` and leave the `dds` section as-is.  For more information about configuring Cassandra, see the [Cassandra Helm charts](https://github.com/helm/charts/blob/master/incubator/cassandra/values.yaml).
 
-Pega does **not** actively update the Cassandra dependency in `requirements.yaml`. When deploying Cassandra with Pega, you should update its `version` value in `requirements.yaml`.
+Pega does **not** actively update the Cassandra dependency in `Chart.yaml`. When deploying Cassandra with Pega, you should update its `version` value in `Chart.yaml`.
 
 #### Cassandra minimum resource requirements
 
