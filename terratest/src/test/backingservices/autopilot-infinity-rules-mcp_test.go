@@ -49,18 +49,6 @@ func mcpBearerValues(options map[string]string) map[string]string {
 	return values
 }
 
-func mcpExchangeValues(options map[string]string) map[string]string {
-	values := mcpBearerValues(map[string]string{
-		"autopilot.infinityRulesMcp.auth.tokenMode":         "exchange",
-		"autopilot.infinityRulesMcp.auth.exchange.issuer":   "https://login.example.com/tenant/v2.0",
-		"autopilot.infinityRulesMcp.auth.exchange.clientId": "pega-exchange-client",
-	})
-	for key, value := range options {
-		values[key] = value
-	}
-	return values
-}
-
 func renderMcpE(t *testing.T, values map[string]string, valuesFiles []string, templates ...string) (string, error) {
 	chartPath, err := filepath.Abs(helmChartRelativePath)
 	require.NoError(t, err)
@@ -147,7 +135,7 @@ func envNames(container corev1.Container) []string {
 	return names
 }
 
-// mcpCommonBearerEnv is the environment shared by both token modes with mcpBearerValues.
+// mcpCommonBearerEnv is the environment rendered with mcpBearerValues, before PEGA_TOKEN_AUDIENCES.
 func mcpCommonBearerEnv() []corev1.EnvVar {
 	return []corev1.EnvVar{
 		envValue("SERVER_PORT", "8090"),
@@ -184,9 +172,8 @@ func TestInfinityRulesMcpTrustedHeaderModeMatchesMasterFixture(t *testing.T) {
 		"bearer settings without auth.enabled": mcpValues(map[string]string{
 			"autopilot.infinityRulesMcp.auth.enabled":           "false",
 			"autopilot.infinityRulesMcp.auth.mcpBaseUrl":        "https://mcp.example.com",
-			"autopilot.infinityRulesMcp.auth.tokenMode":         "exchange",
+			"autopilot.infinityRulesMcp.auth.audiences":         "{ai-client-id}",
 			"autopilot.infinityRulesMcp.allowedHosts":           "{pega.example.com}",
-			"autopilot.infinityRulesMcp.infinityVersion":        "26-1",
 			"autopilot.infinityRulesMcp.trustStore.secretName":  "truststore",
 			"autopilot.infinityRulesMcp.trustStore.passwordKey": "password",
 			"autopilot.infinityRulesMcp.extraEnv[0].name":       "EXTRA",
@@ -228,92 +215,28 @@ func TestInfinityRulesMcpDeploymentAdditionalImagePullSecrets(t *testing.T) {
 
 // --- Bearer mode environment ---------------------------------------------------------------------
 
-func TestInfinityRulesMcpPassthroughEnvironment(t *testing.T) {
+func TestInfinityRulesMcpBearerEnvironment(t *testing.T) {
 	t.Parallel()
-	container := mcpContainer(t, mcpBearerValues(map[string]string{
-		"autopilot.infinityRulesMcp.auth.passthrough.audiences": "{ai-client-id}",
-		"autopilot.infinityRulesMcp.auth.mcpBaseUrl":            "https://mcp.example.com/",
-	}))
-
-	expected := append(mcpCommonBearerEnv(), envValue("PEGA_TOKEN_AUDIENCES", autopilotClientID+",ai-client-id"))
-	require.Equal(t, expected, container.Env)
-}
-
-func TestInfinityRulesMcpPassthroughDefaultAudience(t *testing.T) {
-	t.Parallel()
-	container := mcpContainer(t, mcpBearerValues(nil))
-	require.Equal(t, append(mcpCommonBearerEnv(), envValue("PEGA_TOKEN_AUDIENCES", autopilotClientID)), container.Env)
-}
-
-func TestInfinityRulesMcpPassthroughDeduplicatesAutopilotClient(t *testing.T) {
-	t.Parallel()
-	container := mcpContainer(t, mcpBearerValues(map[string]string{
-		"autopilot.infinityRulesMcp.auth.passthrough.audiences": "{ai-client-id," + autopilotClientID + "}",
-	}))
-	require.Contains(t, container.Env, envValue("PEGA_TOKEN_AUDIENCES", autopilotClientID+",ai-client-id"))
-}
-
-func TestInfinityRulesMcpExchangeEnvironment(t *testing.T) {
-	t.Parallel()
-	container := mcpContainer(t, mcpExchangeValues(map[string]string{
-		"autopilot.infinityRulesMcp.auth.exchange.jwksUri":           "https://login.example.com/tenant/discovery/v2.0/keys",
-		"autopilot.infinityRulesMcp.auth.exchange.audience":          "api://mcp-app-id",
-		"autopilot.infinityRulesMcp.auth.exchange.algorithms":        "{RS256,PS256}",
-		"autopilot.infinityRulesMcp.auth.exchange.clientAuthMethod":  "client_secret_basic",
-		"autopilot.infinityRulesMcp.auth.exchange.clientSecret.name": "mcp-exchange-client",
-		"autopilot.infinityRulesMcp.auth.exchange.clientSecret.key":  "secret",
-	}))
-
-	expected := mcpCommonBearerEnv()
-	expected[5] = envValue("PEGA_TOKEN_MODE", "exchange")
-	expected = append(expected,
-		envValue("PEGA_EXCHANGE_ISSUER", "https://login.example.com/tenant/v2.0"),
-		envValue("PEGA_EXCHANGE_JWKS_URI", "https://login.example.com/tenant/discovery/v2.0/keys"),
-		envValue("PEGA_EXCHANGE_DISCOVERY", "false"),
-		envValue("PEGA_EXCHANGE_AUDIENCE", "api://mcp-app-id"),
-		envValue("PEGA_EXCHANGE_ALGS", "RS256,PS256"),
-		envValue("PEGA_EXCHANGE_CLIENT_ID", "pega-exchange-client"),
-		envValue("PEGA_EXCHANGE_CLIENT_AUTH_METHOD", "client_secret_basic"),
-		envSecret("PEGA_EXCHANGE_CLIENT_SECRET", "mcp-exchange-client", "secret"),
-		envValue("PEGA_EXCHANGE_INTERNAL_AUDIENCES", autopilotClientID),
-	)
-	require.Equal(t, expected, container.Env)
-}
-
-func TestInfinityRulesMcpExchangeMinimalEnvironment(t *testing.T) {
-	t.Parallel()
-	container := mcpContainer(t, mcpExchangeValues(nil))
-
-	expected := mcpCommonBearerEnv()
-	expected[5] = envValue("PEGA_TOKEN_MODE", "exchange")
-	expected = append(expected,
-		envValue("PEGA_EXCHANGE_ISSUER", "https://login.example.com/tenant/v2.0"),
-		envValue("PEGA_EXCHANGE_ALGS", "RS256"),
-		envValue("PEGA_EXCHANGE_CLIENT_ID", "pega-exchange-client"),
-		envValue("PEGA_EXCHANGE_CLIENT_AUTH_METHOD", "client_secret_post"),
-		envValue("PEGA_EXCHANGE_INTERNAL_AUDIENCES", autopilotClientID),
-	)
-	require.Equal(t, expected, container.Env)
-}
-
-func TestInfinityRulesMcpExchangeInternalAudiencesAreNotConfigurable(t *testing.T) {
-	t.Parallel()
-	container := mcpContainer(t, mcpExchangeValues(map[string]string{
-		"autopilot.infinityRulesMcp.auth.exchange.internalAudiences": "{user-client-id}",
-		"autopilot.infinityRulesMcp.auth.passthrough.audiences":      "{ai-client-id}",
-	}))
-	require.Contains(t, container.Env, envValue("PEGA_EXCHANGE_INTERNAL_AUDIENCES", autopilotClientID))
-	require.NotContains(t, envNames(container), "PEGA_TOKEN_AUDIENCES")
+	for _, testCase := range []struct{ audiences, expected string }{
+		{"", autopilotClientID},
+		{"{ai-client-id}", autopilotClientID + ",ai-client-id"},
+		{"{ai-client-id," + autopilotClientID + "}", autopilotClientID + ",ai-client-id"},
+	} {
+		values := mcpBearerValues(map[string]string{"autopilot.infinityRulesMcp.auth.mcpBaseUrl": "https://mcp.example.com/"})
+		if testCase.audiences != "" {
+			values["autopilot.infinityRulesMcp.auth.audiences"] = testCase.audiences
+		}
+		expected := append(mcpCommonBearerEnv(), envValue("PEGA_TOKEN_AUDIENCES", testCase.expected))
+		require.Equal(t, expected, mcpContainer(t, values).Env, testCase.audiences)
+	}
 }
 
 func TestInfinityRulesMcpBearerNeverRendersUnsafeVariables(t *testing.T) {
 	t.Parallel()
-	for _, values := range []map[string]string{mcpBearerValues(nil), mcpExchangeValues(nil)} {
-		names := envNames(mcpContainer(t, values))
-		for _, name := range []string{"PEGA_WRITE_ENABLED", "PEGA_ALLOW_INSECURE_HTTP", "PEGA_HTTP_TRUST_ALL_TLS",
-			"PEGA_BASE_URL", "SPRING_PROFILES_ACTIVE", "JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS"} {
-			require.NotContains(t, names, name)
-		}
+	names := envNames(mcpContainer(t, mcpBearerValues(nil)))
+	for _, name := range []string{"PEGA_WRITE_ENABLED", "PEGA_ALLOW_INSECURE_HTTP", "PEGA_HTTP_TRUST_ALL_TLS",
+		"PEGA_BASE_URL", "SPRING_PROFILES_ACTIVE", "JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS"} {
+		require.NotContains(t, names, name)
 	}
 	trustedHeaderNames := envNames(mcpContainer(t, mcpValues(nil)))
 	require.Contains(t, trustedHeaderNames, "PEGA_WRITE_ENABLED")
@@ -325,14 +248,12 @@ func TestInfinityRulesMcpBearerOptionalEnvironment(t *testing.T) {
 	container := mcpContainer(t, mcpBearerValues(map[string]string{
 		"autopilot.infinityRulesMcp.proxy.httpProxyHost": "proxy.example.com",
 		"autopilot.infinityRulesMcp.proxy.httpProxyPort": "3128",
-		"autopilot.infinityRulesMcp.extraEnv[0].name":    "PEGA_EXCHANGE_CACHE_TTL",
-		"autopilot.infinityRulesMcp.extraEnv[0].value":   "10m",
-		"autopilot.infinityRulesMcp.extraEnv[1].name":    "PEGA_OAUTH_CLIENT_ID",
-		"autopilot.infinityRulesMcp.extraEnv[1].value":   "12345",
-		"autopilot.infinityRulesMcp.extraEnv[2].name":    "PEGA_KNOWLEDGE_ENABLED",
-		"autopilot.infinityRulesMcp.extraEnv[2].value":   "true",
-		"autopilot.infinityRulesMcp.extraEnv[3].name":    "PEGA_INFINITY_VERSION",
-		"autopilot.infinityRulesMcp.extraEnv[3].value":   "26-1",
+		"autopilot.infinityRulesMcp.extraEnv[0].name":    "PEGA_OAUTH_CLIENT_ID",
+		"autopilot.infinityRulesMcp.extraEnv[0].value":   "12345",
+		"autopilot.infinityRulesMcp.extraEnv[1].name":    "PEGA_KNOWLEDGE_ENABLED",
+		"autopilot.infinityRulesMcp.extraEnv[1].value":   "true",
+		"autopilot.infinityRulesMcp.extraEnv[2].name":    "PEGA_INFINITY_VERSION",
+		"autopilot.infinityRulesMcp.extraEnv[2].value":   "26-1",
 	}))
 
 	require.Equal(t, []corev1.EnvVar{
@@ -348,35 +269,10 @@ func TestInfinityRulesMcpBearerOptionalEnvironment(t *testing.T) {
 		envValue("PEGA_ALLOWED_HOSTS", "pega.example.com,*.pega.example.net"),
 		envValue("SERVER_MAX_HTTP_REQUEST_HEADER_SIZE", "16KB"),
 		envValue("PEGA_TOKEN_AUDIENCES", autopilotClientID),
-		envValue("PEGA_EXCHANGE_CACHE_TTL", "10m"),
 		envValue("PEGA_OAUTH_CLIENT_ID", "12345"),
 		envValue("PEGA_KNOWLEDGE_ENABLED", "true"),
 		envValue("PEGA_INFINITY_VERSION", "26-1"),
 	}, container.Env)
-}
-
-func TestInfinityRulesMcpInfinityVersionUsesServiceDefault(t *testing.T) {
-	t.Parallel()
-	options := map[string]string{"autopilot.infinityRulesMcp.infinityVersion": "26-1"}
-	for _, values := range []map[string]string{mcpBearerValues(options), mcpExchangeValues(options)} {
-		require.NotContains(t, envNames(mcpContainer(t, values)), "PEGA_INFINITY_VERSION")
-	}
-}
-
-func TestInfinityRulesMcpKnowledgeUsesServiceDefault(t *testing.T) {
-	t.Parallel()
-	for _, value := range []string{"true", "false"} {
-		container := mcpContainer(t, mcpBearerValues(map[string]string{
-			"autopilot.infinityRulesMcp.knowledge.enabled": value,
-		}))
-		require.NotContains(t, envNames(container), "PEGA_KNOWLEDGE_ENABLED")
-	}
-
-	container := mcpContainer(t, mcpBearerValues(map[string]string{
-		"autopilot.infinityRulesMcp.extraEnv[0].name":  "PEGA_KNOWLEDGE_ENABLED",
-		"autopilot.infinityRulesMcp.extraEnv[0].value": "false",
-	}))
-	require.Contains(t, container.Env, envValue("PEGA_KNOWLEDGE_ENABLED", "false"))
 }
 
 // --- Probes and identity -------------------------------------------------------------------------
@@ -498,7 +394,7 @@ func TestInfinityRulesMcpTrustStoreWithPassword(t *testing.T) {
 	require.Equal(t, "MCP_TRUSTSTORE_PASSWORD", names[len(names)-2])
 	require.Equal(t, envSecret("MCP_TRUSTSTORE_PASSWORD", "pega-ca", "password"), container.Env[len(names)-2])
 	require.Equal(t, envValue("JDK_JAVA_OPTIONS", "-Djavax.net.ssl.trustStore=/opt/mcp/truststore/ca.p12 "+
-		"-Djavax.net.ssl.trustStoreType=PKCS12 -Djavax.net.ssl.trustStorePassword=$(MCP_TRUSTSTORE_PASSWORD)"),
+		"-Djavax.net.ssl.trustStorePassword=$(MCP_TRUSTSTORE_PASSWORD)"),
 		container.Env[len(names)-1])
 }
 
@@ -507,11 +403,9 @@ func TestInfinityRulesMcpTrustStoreWithoutPassword(t *testing.T) {
 	container := mcpContainer(t, mcpBearerValues(map[string]string{
 		"autopilot.infinityRulesMcp.trustStore.secretName": "pega-ca",
 		"autopilot.infinityRulesMcp.trustStore.key":        "cacerts",
-		"autopilot.infinityRulesMcp.trustStore.type":       "JKS",
 	}))
 	require.NotContains(t, envNames(container), "MCP_TRUSTSTORE_PASSWORD")
-	require.Contains(t, container.Env, envValue("JDK_JAVA_OPTIONS",
-		"-Djavax.net.ssl.trustStore=/opt/mcp/truststore/cacerts -Djavax.net.ssl.trustStoreType=JKS"))
+	require.Contains(t, container.Env, envValue("JDK_JAVA_OPTIONS", "-Djavax.net.ssl.trustStore=/opt/mcp/truststore/cacerts"))
 }
 
 // --- Validation ----------------------------------------------------------------------------------
@@ -519,91 +413,73 @@ func TestInfinityRulesMcpTrustStoreWithoutPassword(t *testing.T) {
 func TestInfinityRulesMcpValidation(t *testing.T) {
 	t.Parallel()
 	cases := []struct {
-		id      string
+		name    string
 		values  map[string]string
 		message string
 	}{
-		{"V1", mcpValues(map[string]string{"autopilot.infinityRulesMcp.ingress.enabled": "true"}),
+		{"ingress without bearer", mcpValues(map[string]string{"autopilot.infinityRulesMcp.ingress.enabled": "true"}),
 			"infinityRulesMcp.ingress requires infinityRulesMcp.auth.enabled; trusted-header mode must not be exposed"},
-		{"V2 placeholder", mcpBearerValues(map[string]string{"autopilot.docker.infinityRulesMcp.image": "YOUR_INFINITY_RULES_MCP_IMAGE:TAG"}),
+		{"image placeholder", mcpBearerValues(map[string]string{"autopilot.docker.infinityRulesMcp.image": "YOUR_INFINITY_RULES_MCP_IMAGE:TAG"}),
 			"docker.infinityRulesMcp.image is required"},
-		{"V2 empty", mcpBearerValues(map[string]string{"autopilot.docker.infinityRulesMcp.image": ""}),
+		{"image empty", mcpBearerValues(map[string]string{"autopilot.docker.infinityRulesMcp.image": ""}),
 			"docker.infinityRulesMcp.image is required"},
-		{"V3 empty", without(mcpBearerValues(nil), "autopilot.infinityRulesMcp.allowedHosts"),
+		{"allowedHosts empty", without(mcpBearerValues(nil), "autopilot.infinityRulesMcp.allowedHosts"),
 			"infinityRulesMcp.allowedHosts must list bare host names"},
-		{"V3 scheme", mcpBearerValues(map[string]string{"autopilot.infinityRulesMcp.allowedHosts": "{https://pega.example.com}"}),
+		{"allowedHosts scheme", mcpBearerValues(map[string]string{"autopilot.infinityRulesMcp.allowedHosts": "{https://pega.example.com}"}),
 			"infinityRulesMcp.allowedHosts must list bare host names"},
-		{"V3 port", mcpBearerValues(map[string]string{"autopilot.infinityRulesMcp.allowedHosts": "{pega.example.com:443}"}),
+		{"allowedHosts port", mcpBearerValues(map[string]string{"autopilot.infinityRulesMcp.allowedHosts": "{pega.example.com:443}"}),
 			"infinityRulesMcp.allowedHosts must list bare host names"},
-		{"V3 bare wildcard", mcpBearerValues(map[string]string{"autopilot.infinityRulesMcp.allowedHosts": "{*}"}),
+		{"allowedHosts bare wildcard", mcpBearerValues(map[string]string{"autopilot.infinityRulesMcp.allowedHosts": "{*}"}),
 			"infinityRulesMcp.allowedHosts must list bare host names"},
-		{"V4 empty", mcpBearerValues(map[string]string{"autopilot.infinityRulesMcp.auth.mcpBaseUrl": ""}),
+		{"mcpBaseUrl empty", mcpBearerValues(map[string]string{"autopilot.infinityRulesMcp.auth.mcpBaseUrl": ""}),
 			"infinityRulesMcp.auth.mcpBaseUrl must be an https URL without a path"},
-		{"V4 old name", without(mcpBearerValues(map[string]string{"autopilot.infinityRulesMcp.auth.publicUrl": "https://mcp.example.com"}), "autopilot.infinityRulesMcp.auth.mcpBaseUrl"),
+		{"mcpBaseUrl http", mcpBearerValues(map[string]string{"autopilot.infinityRulesMcp.auth.mcpBaseUrl": "http://mcp.example.com"}),
 			"infinityRulesMcp.auth.mcpBaseUrl must be an https URL without a path"},
-		{"V4 http", mcpBearerValues(map[string]string{"autopilot.infinityRulesMcp.auth.mcpBaseUrl": "http://mcp.example.com"}),
+		{"mcpBaseUrl path", mcpBearerValues(map[string]string{"autopilot.infinityRulesMcp.auth.mcpBaseUrl": "https://mcp.example.com/mcp"}),
 			"infinityRulesMcp.auth.mcpBaseUrl must be an https URL without a path"},
-		{"V4 path", mcpBearerValues(map[string]string{"autopilot.infinityRulesMcp.auth.mcpBaseUrl": "https://mcp.example.com/mcp"}),
+		{"mcpBaseUrl credentials", mcpBearerValues(map[string]string{"autopilot.infinityRulesMcp.auth.mcpBaseUrl": "https://user@mcp.example.com"}),
 			"infinityRulesMcp.auth.mcpBaseUrl must be an https URL without a path"},
-		{"V4 credentials", mcpBearerValues(map[string]string{"autopilot.infinityRulesMcp.auth.mcpBaseUrl": "https://user@mcp.example.com"}),
+		{"mcpBaseUrl query", mcpBearerValues(map[string]string{"autopilot.infinityRulesMcp.auth.mcpBaseUrl": "https://mcp.example.com?a=b"}),
 			"infinityRulesMcp.auth.mcpBaseUrl must be an https URL without a path"},
-		{"V4 query", mcpBearerValues(map[string]string{"autopilot.infinityRulesMcp.auth.mcpBaseUrl": "https://mcp.example.com?a=b"}),
-			"infinityRulesMcp.auth.mcpBaseUrl must be an https URL without a path"},
-		{"V5", mcpBearerValues(map[string]string{"autopilot.infinityRulesMcp.auth.tokenMode": "both"}),
-			"infinityRulesMcp.auth.tokenMode must be passthrough or exchange"},
-		{"V6 IPv4", mcpBearerValues(map[string]string{
+		{"ingress with IPv4 mcpBaseUrl", mcpBearerValues(map[string]string{
 			"autopilot.infinityRulesMcp.auth.mcpBaseUrl": "https://10.0.0.1",
 			"autopilot.infinityRulesMcp.ingress.enabled": "true",
 		}), "infinityRulesMcp.auth.mcpBaseUrl must use a DNS name when ingress is enabled"},
-		{"V6 IPv6", mcpBearerValues(map[string]string{
+		{"ingress with IPv6 mcpBaseUrl", mcpBearerValues(map[string]string{
 			"autopilot.infinityRulesMcp.auth.mcpBaseUrl": "https://[fd00::1]",
 			"autopilot.infinityRulesMcp.ingress.enabled": "true",
 		}), "infinityRulesMcp.auth.mcpBaseUrl must use a DNS name when ingress is enabled"},
-		{"V7 empty", mcpExchangeValues(map[string]string{"autopilot.infinityRulesMcp.auth.exchange.issuer": ""}),
-			"infinityRulesMcp.auth.exchange.issuer must be an https URL"},
-		{"V7 http", mcpExchangeValues(map[string]string{"autopilot.infinityRulesMcp.auth.exchange.issuer": "http://login.example.com"}),
-			"infinityRulesMcp.auth.exchange.issuer must be an https URL"},
-		{"V7 query", mcpExchangeValues(map[string]string{"autopilot.infinityRulesMcp.auth.exchange.issuer": "https://login.example.com/?a=b"}),
-			"infinityRulesMcp.auth.exchange.issuer must be an https URL"},
-		{"V8", mcpExchangeValues(map[string]string{"autopilot.infinityRulesMcp.auth.exchange.clientId": ""}),
-			"infinityRulesMcp.auth.exchange.clientId is required"},
-		{"V9 http", mcpExchangeValues(map[string]string{"autopilot.infinityRulesMcp.auth.exchange.jwksUri": "http://login.example.com/keys"}),
-			"infinityRulesMcp.auth.exchange.jwksUri must be an https URL"},
-		{"V9 fragment", mcpExchangeValues(map[string]string{"autopilot.infinityRulesMcp.auth.exchange.jwksUri": "https://login.example.com/keys#a"}),
-			"infinityRulesMcp.auth.exchange.jwksUri must be an https URL"},
-		{"V10 algorithm", mcpExchangeValues(map[string]string{"autopilot.infinityRulesMcp.auth.exchange.algorithms": "{HS256}"}),
-			"infinityRulesMcp.auth.exchange.algorithms is invalid"},
-		{"V10 client auth", mcpExchangeValues(map[string]string{"autopilot.infinityRulesMcp.auth.exchange.clientAuthMethod": "private_key_jwt"}),
-			"infinityRulesMcp.auth.exchange.clientAuthMethod is invalid"},
-		{"V12 type", mcpBearerValues(map[string]string{"autopilot.infinityRulesMcp.trustStore.type": "PEM"}),
+		{"trustStore password without secret", mcpBearerValues(map[string]string{"autopilot.infinityRulesMcp.trustStore.passwordKey": "password"}),
 			"infinityRulesMcp.trustStore is invalid"},
-		{"V12 password without secret", mcpBearerValues(map[string]string{"autopilot.infinityRulesMcp.trustStore.passwordKey": "password"}),
-			"infinityRulesMcp.trustStore is invalid"},
-		{"V13", mcpBearerValues(map[string]string{
+		{"trustStore secret without key", mcpBearerValues(map[string]string{
+			"autopilot.infinityRulesMcp.trustStore.secretName": "pega-ca",
+			"autopilot.infinityRulesMcp.trustStore.key":        "",
+		}), "infinityRulesMcp.trustStore is invalid"},
+		{"extraEnv managed name", mcpBearerValues(map[string]string{
 			"autopilot.infinityRulesMcp.extraEnv[0].name":  "PEGA_HTTP_TRUST_ALL_TLS",
 			"autopilot.infinityRulesMcp.extraEnv[0].value": "true",
 		}), "infinityRulesMcp.extraEnv PEGA_HTTP_TRUST_ALL_TLS is managed by the chart"},
-		{"V13 relaxed name", mcpBearerValues(map[string]string{
+		{"extraEnv relaxed name", mcpBearerValues(map[string]string{
 			"autopilot.infinityRulesMcp.extraEnv[0].name":  "pega.inbound-auth",
 			"autopilot.infinityRulesMcp.extraEnv[0].value": "trusted-headers",
 		}), "infinityRulesMcp.extraEnv pega.inbound-auth is managed by the chart"},
-		{"V13 exchange variable in passthrough", mcpBearerValues(map[string]string{
-			"autopilot.infinityRulesMcp.extraEnv[0].name":  "PEGA_EXCHANGE_INTERNAL_AUDIENCES",
-			"autopilot.infinityRulesMcp.extraEnv[0].value": "id",
-		}), "infinityRulesMcp.extraEnv PEGA_EXCHANGE_INTERNAL_AUDIENCES is managed by the chart"},
-		{"V14 whitespace", mcpBearerValues(map[string]string{"autopilot.infinityRulesMcp.auth.passthrough.audiences": "{bad id}"}),
-			"infinityRulesMcp.auth.passthrough.audiences must not contain commas or whitespace"},
-		{"V14 comma", mcpBearerValues(map[string]string{"autopilot.infinityRulesMcp.auth.passthrough.audiences[0]": "a\\,b"}),
-			"infinityRulesMcp.auth.passthrough.audiences must not contain commas or whitespace"},
-		{"V14 empty", mcpBearerValues(map[string]string{"autopilot.infinityRulesMcp.auth.passthrough.audiences[0]": ""}),
-			"infinityRulesMcp.auth.passthrough.audiences must not contain commas or whitespace"},
-		{"V14 not a list", mcpBearerValues(map[string]string{"autopilot.infinityRulesMcp.auth.passthrough.audiences": "ai-client-id"}),
-			"infinityRulesMcp.auth.passthrough.audiences must be a list"},
+		{"extraEnv token mode", mcpBearerValues(map[string]string{
+			"autopilot.infinityRulesMcp.extraEnv[0].name":  "PEGA_TOKEN_MODE",
+			"autopilot.infinityRulesMcp.extraEnv[0].value": "exchange",
+		}), "infinityRulesMcp.extraEnv PEGA_TOKEN_MODE is managed by the chart"},
+		{"audiences whitespace", mcpBearerValues(map[string]string{"autopilot.infinityRulesMcp.auth.audiences": "{bad id}"}),
+			"infinityRulesMcp.auth.audiences must not contain commas or whitespace"},
+		{"audiences comma", mcpBearerValues(map[string]string{"autopilot.infinityRulesMcp.auth.audiences[0]": "a\\,b"}),
+			"infinityRulesMcp.auth.audiences must not contain commas or whitespace"},
+		{"audiences empty", mcpBearerValues(map[string]string{"autopilot.infinityRulesMcp.auth.audiences[0]": ""}),
+			"infinityRulesMcp.auth.audiences must not contain commas or whitespace"},
+		{"audiences not a list", mcpBearerValues(map[string]string{"autopilot.infinityRulesMcp.auth.audiences": "ai-client-id"}),
+			"infinityRulesMcp.auth.audiences must be a list"},
 	}
 
 	for _, testCase := range cases {
 		testCase := testCase
-		t.Run(testCase.id, func(t *testing.T) {
+		t.Run(testCase.name, func(t *testing.T) {
 			t.Parallel()
 			_, err := renderMcpE(t, testCase.values, nil, mcpDeploymentTemplate)
 			require.Error(t, err)
@@ -615,23 +491,18 @@ func TestInfinityRulesMcpValidation(t *testing.T) {
 func TestInfinityRulesMcpValidationWithValuesFiles(t *testing.T) {
 	t.Parallel()
 	cases := []struct {
-		id         string
+		name       string
 		values     map[string]string
 		valuesYAML string
 		message    string
 	}{
-		{"V10 no algorithms", mcpExchangeValues(nil), "auth:\n  exchange:\n    algorithms: []",
-			"infinityRulesMcp.auth.exchange.algorithms is invalid"},
-		{"unquoted audience", mcpBearerValues(nil), "auth:\n  passthrough:\n    audiences:\n      - 26383066777993846573",
-			"infinityRulesMcp.auth.passthrough.audiences must be quoted strings"},
-		{"unquoted client ID", without(mcpExchangeValues(nil), "autopilot.infinityRulesMcp.auth.exchange.clientId"),
-			"auth:\n  exchange:\n    clientId: 26383066777993846573",
-			"infinityRulesMcp.auth.exchange.clientId must be a quoted string"},
+		{"unquoted audience", mcpBearerValues(nil), "auth:\n  audiences:\n    - 26383066777993846573",
+			"infinityRulesMcp.auth.audiences must be quoted strings"},
 	}
 
 	for _, testCase := range cases {
 		testCase := testCase
-		t.Run(testCase.id, func(t *testing.T) {
+		t.Run(testCase.name, func(t *testing.T) {
 			t.Parallel()
 			_, err := renderMcpE(t, testCase.values, []string{mcpValuesFile(t, testCase.valuesYAML)}, mcpDeploymentTemplate)
 			require.Error(t, err)
@@ -648,10 +519,10 @@ func TestInfinityRulesMcpValidationAcceptsValidBearerValues(t *testing.T) {
 			"autopilot.infinityRulesMcp.auth.mcpBaseUrl": "https://mcp.example.com:8443/",
 		}),
 		mcpBearerValues(map[string]string{"autopilot.infinityRulesMcp.auth.mcpBaseUrl": "https://10.0.0.1"}),
-		mcpExchangeValues(map[string]string{
-			"autopilot.infinityRulesMcp.auth.exchange.jwksUri": "https://login.example.com/keys?appid=1",
-			"autopilot.infinityRulesMcp.extraEnv[0].name":      "PEGA_OAUTH_CLIENT_ID",
-			"autopilot.infinityRulesMcp.extraEnv[0].value":     "ai-client-id",
+		mcpBearerValues(map[string]string{
+			"autopilot.infinityRulesMcp.auth.audiences":    "{ai-client-id}",
+			"autopilot.infinityRulesMcp.extraEnv[0].name":  "PEGA_OAUTH_CLIENT_ID",
+			"autopilot.infinityRulesMcp.extraEnv[0].value": "ai-client-id",
 		}),
 	} {
 		_, err := renderMcpE(t, values, nil, mcpDeploymentTemplate)

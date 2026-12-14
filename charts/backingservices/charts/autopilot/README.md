@@ -195,36 +195,20 @@ autopilot:
 
 > **Warning:** Do not expose trusted-header mode outside the cluster. The chart rejects `infinityRulesMcp.ingress.enabled: true` in this mode. Do not set `infinityRulesMcp.service.serviceType` to `NodePort` or `LoadBalancer` unless bearer mode is enabled.
 
-In bearer mode, each installation selects one token mode with `auth.tokenMode`:
-
-| Token mode | External clients present | MCP calls Pega with |
-|---|---|---|
-| `passthrough` (default) | A Pega access token | The same token |
-| `exchange` | An identity provider (IdP) token issued for MCP | A Pega token that MCP obtains with the JWT bearer grant. MCP caches it in memory for at most 30 minutes and never returns it to the client. |
-
-Autopilot sends its own Pega access token in both token modes. The chart always accepts tokens issued to its OAuth client, `26383066777993846573`, so you do not need to list it.
+In bearer mode, every caller presents a Pega access token, and MCP calls Pega with the same token. Autopilot sends its own Pega access token. The chart always accepts tokens issued to its OAuth client, `26383066777993846573`, so you do not need to list it.
 
 ### Bearer mode prerequisites
 
 | Component | Requirement |
 |---|---|
-| MCP image | `infinity-rules-skills-mcp` with **infinity-rules-mcp 0.7.17 or later**. Bearer authentication and the health endpoints need 0.7.13, exchange-mode internal audiences need 0.7.14, and the context-path headers that Autopilot sends need 0.7.17. |
+| MCP image | `infinity-rules-skills-mcp` with **infinity-rules-mcp 0.7.17 or later**. Bearer authentication and the health endpoints need 0.7.13, and the context-path headers that Autopilot sends need 0.7.17. |
 | Autopilot | An Autopilot Service release that sends `Authorization: Bearer <access token>` and a bare-origin `X-Pega-Host` header to MCP. Earlier releases send only `X-Pega-Authorization`, which bearer mode rejects with `401`. |
 | Pega: Autopilot client | The OAuth 2.0 client `26383066777993846573`, which Autopilot uses for its JWT assertion token exchange, allows only that grant. Only Autopilot, which holds the signing key, can then obtain tokens for it. |
 | Pega: OAuth endpoints | OIDC discovery, JWKS, and token endpoints are reachable from the MCP pods over HTTPS. Pega tokens carry `iss = urn:<pega-host>` and are signed with RS256. |
 | Pega: TLS | The Pega certificate chain is trusted by a standard JVM, or you configure `infinityRulesMcp.trustStore`. Trusted-header mode does not verify TLS, so this can be a new requirement. |
+| Pega: client for external MCP clients | Needed only for external clients. A public OAuth 2.0 client registration with the authorization code grant, PKCE, the redirect URIs of each MCP client, and a least-privilege access group. Add its client ID to `auth.audiences`. Users sign in at Pega, which can delegate to corporate single sign-on. |
 
 Every caller sends `X-Pega-Host` as a bare HTTPS origin, such as `https://pega.example.com`, on every request. Hosts that use `http://` or include a path such as `/prweb` are rejected. Callers can select an application with `X-Pega-App-Alias`.
-
-Additional prerequisites depend on the token mode:
-
-| | `passthrough` | `exchange` |
-|---|---|---|
-| Identity provider | None | An application that represents MCP, whose tokens carry the MCP audience, and a client registration for each supported MCP client with its redirect URIs. Issuer discovery (or the pinned `jwksUri`) must be reachable from the MCP pods over HTTPS. |
-| Pega client for external users | A public OAuth 2.0 client registration with the authorization code grant, PKCE, the redirect URIs of each MCP client, and a least-privilege access group. Add its client ID to `auth.passthrough.audiences`. | An OAuth 2.0 client registration with the JWT bearer grant (`urn:ietf:params:oauth:grant-type:jwt-bearer`) that trusts the IdP and maps an assertion claim to a Pega operator. It can be confidential, with its secret in a Kubernetes Secret, or public. Set its client ID in `auth.exchange.clientId`. |
-| Users sign in at | Pega, which can delegate to corporate single sign-on | The IdP |
-| MCP client configuration | MCP URL, `X-Pega-Host`, Pega client ID | MCP URL, `X-Pega-Host`, IdP client ID |
-| Additional MCP egress | None | IdP discovery and JWKS endpoints |
 
 ### Infinity Rules MCP settings
 
@@ -234,32 +218,23 @@ All settings are under `infinityRulesMcp`. Except for `ingress.enabled`, the set
 |---|---|
 | `auth.enabled` | Set to `true` to enable bearer mode. Default: `false` |
 | `auth.mcpBaseUrl` | Required. External HTTPS URL of MCP, host root only, for example `https://mcp.example.com`. MCP uses it in its OAuth metadata and `401` challenges, and the Ingress uses its host name. |
-| `auth.tokenMode` | `passthrough` or `exchange`. Default: `passthrough` |
-| `auth.passthrough.audiences` | Additional Pega OAuth client IDs whose tokens are accepted, such as the AI-client registration. Autopilot's client and the built-in default client of MCP are accepted without being listed. Default: `[]` |
-| `auth.exchange.issuer` | Required in exchange mode. IdP issuer, exactly as it appears in tokens. |
-| `auth.exchange.jwksUri` | Optional pinned HTTPS JWKS URL. Setting it disables issuer discovery. |
-| `auth.exchange.audience` | Expected token audience. Default: `<mcpBaseUrl>/mcp` |
-| `auth.exchange.algorithms` | Accepted signing algorithms (`RS`, `PS`, or `ES` with `256`, `384`, or `512`). Default: `["RS256"]` |
-| `auth.exchange.clientId` | Required in exchange mode. Pega OAuth client registration that allows the JWT bearer grant. |
-| `auth.exchange.clientAuthMethod` | `client_secret_post` or `client_secret_basic`. Default: `client_secret_post` |
-| `auth.exchange.clientSecret.name`, `auth.exchange.clientSecret.key` | Existing Secret and key that hold the client secret of the exchange client. Leave `name` empty for a public client registration. Default key: `client-secret` |
+| `auth.audiences` | Additional Pega OAuth client IDs whose tokens are accepted, such as the AI-client registration. Autopilot's client and the built-in default client of MCP are accepted without being listed. Default: `[]` |
 | `allowedHosts` | Required. Pega host names that callers can target with `X-Pega-Host`: exact names such as `pega.example.com` or wildcards such as `*.example.com`, with no scheme, port, or path. |
 | `ingress.enabled` | Set to `true` to publish MCP for external clients. Allowed only in bearer mode. Default: `false` |
 | `ingress.ingressClassName` | Ingress class name. |
 | `ingress.annotations` | Annotations for the Ingress, such as controller timeouts and rate limits. |
 | `ingress.tls.secretName` | Secret with the TLS certificate for the `auth.mcpBaseUrl` host. |
-| `trustStore.secretName`, `trustStore.key` | Existing Secret and key that hold a trust store for Pega or IdP hosts signed by a private certificate authority. Default key: `truststore.p12` |
-| `trustStore.type` | `PKCS12` or `JKS`. Default: `PKCS12` |
+| `trustStore.secretName`, `trustStore.key` | Existing Secret and key that hold a PKCS12 or JKS trust store for Pega hosts signed by a private certificate authority. Default key: `truststore.p12` |
 | `trustStore.passwordKey` | Optional key in the same Secret that holds the trust store password. |
 | `extraEnv` | Additional non-sensitive environment variables, as `name` and `value` entries. Variables that the chart manages, such as authentication, host policy, and TLS settings, are rejected. |
 
-When upgrading, rename `auth.publicUrl` to `auth.mcpBaseUrl`. The removed `knowledge.enabled` and `infinityVersion` values have no effect, and the MCP image's defaults now apply. To preserve previous settings, use `extraEnv` to set `PEGA_KNOWLEDGE_ENABLED` to `"true"` or `"false"` and `PEGA_INFINITY_VERSION` to the desired default skills version. The tell-me documentation tool, when enabled, sends questions to a Pega-hosted knowledge service.
+The tell-me documentation tool, when enabled, sends questions to a Pega-hosted knowledge service. To turn it on or off in bearer mode, set `PEGA_KNOWLEDGE_ENABLED` with `extraEnv`.
 
 Quote OAuth client IDs in values files. YAML reads an unquoted `26383066777993846573` as an imprecise floating-point number, and the chart rejects it.
 
 The chart fails to render, with a message that starts with `infinity-rules-mcp:`, when bearer-mode values are missing, unsafe, or inconsistent.
 
-### Example: passthrough mode
+### Example: bearer mode with external clients
 
 ```yaml
 autopilot:
@@ -271,9 +246,8 @@ autopilot:
     auth:
       enabled: true
       mcpBaseUrl: "https://mcp.example.com"
-      passthrough:
-        audiences:
-          - "<ai-client-id>"
+      audiences:
+        - "<ai-client-id>"
     allowedHosts:
       - "pega.example.com"
     ingress:
@@ -284,45 +258,6 @@ autopilot:
 ```
 
 In Pega, create the public OAuth 2.0 client registration for AI clients (authorization code with PKCE, the redirect URIs of each MCP client, and a least-privilege access group), and add its client ID in place of `<ai-client-id>`.
-
-### Example: exchange mode with Microsoft Entra ID
-
-```yaml
-autopilot:
-  docker:
-    infinityRulesMcp:
-      image: "registry.example.com/platformservices/infinity-rules-skills-mcp@sha256:<digest>"
-  infinityRulesMcp:
-    enabled: true
-    auth:
-      enabled: true
-      mcpBaseUrl: "https://mcp.example.com"
-      tokenMode: exchange
-      exchange:
-        issuer: "https://login.microsoftonline.com/<tenant-id>/v2.0"
-        audience: "<mcp-application-client-id>"
-        clientId: "<pega-jwt-bearer-client-id>"
-        clientSecret:
-          name: "mcp-exchange-client"
-          key: "client-secret"
-    allowedHosts:
-      - "pega.example.com"
-    ingress:
-      enabled: true
-      ingressClassName: "nginx"
-      tls:
-        secretName: "mcp-tls"
-```
-
-1. In Microsoft Entra ID, register an application for MCP. Under **Expose an API**, set an Application ID URI and add a scope for MCP clients. In the application manifest, set `requestedAccessTokenVersion` (`accessTokenAcceptedVersion` in older manifests) to `2`, so that tokens use the `v2.0` issuer above. Version 2 access tokens carry the MCP application's client ID as their audience, so set `auth.exchange.audience` to that client ID.
-2. Register each MCP client as a public client with its redirect URIs, and grant it the MCP scope.
-3. In Pega, create an OAuth 2.0 client registration that allows the JWT bearer grant, trusts the Entra ID issuer and its keys, and maps a token claim, such as `preferred_username`, to a Pega operator. Set its client ID in `auth.exchange.clientId`.
-4. For a confidential registration, store its secret in the namespace of the release:
-
-   ```sh
-   kubectl create secret generic mcp-exchange-client \
-     --from-literal=client-secret='<pega-client-secret>' -n <namespace>
-   ```
 
 ### Ingress for external MCP clients
 
@@ -368,13 +303,13 @@ Configure each client with the MCP URL `<mcpBaseUrl>/mcp` and an `X-Pega-Host` h
 }
 ```
 
-An unauthenticated request receives `401` with a `WWW-Authenticate` header that points to the OAuth protected resource metadata of MCP. The metadata names the authorization server: the Pega host in passthrough mode, or `auth.exchange.issuer` in exchange mode. When the client asks for an OAuth client ID, enter the Pega client ID in passthrough mode or the IdP client ID in exchange mode. Clients that cannot send a custom `X-Pega-Host` header are not supported.
+An unauthenticated request receives `401` with a `WWW-Authenticate` header that points to the OAuth protected resource metadata of MCP. The metadata names the Pega host as the authorization server. When the client asks for an OAuth client ID, enter the Pega client ID. Clients that cannot send a custom `X-Pega-Host` header are not supported.
 
 > **Note:** MCP exposes write tools. Pega authorizes every call as the signed-in or mapped operator, so give AI-client users least-privilege access groups.
 
 ### Private certificate authority
 
-The trust store replaces the default JVM trust store. When MCP must also reach publicly signed hosts, such as a cloud IdP, build the trust store from the JDK `cacerts` file plus your CA:
+The trust store replaces the default JVM trust store. When MCP must also reach publicly signed hosts, build the trust store from the JDK `cacerts` file plus your CA:
 
 ```sh
 keytool -importkeystore -srckeystore "$JAVA_HOME/lib/security/cacerts" -srcstorepass changeit \
@@ -391,11 +326,10 @@ autopilot:
     trustStore:
       secretName: "mcp-truststore"
       key: "truststore.p12"
-      type: PKCS12
       passwordKey: "password"
 ```
 
-The chart mounts the Secret key read-only at `/opt/mcp/truststore` and passes the location, type, and password to the JVM through `JDK_JAVA_OPTIONS`. The password must not contain whitespace. The JVM prints `JDK_JAVA_OPTIONS` to the container log at startup, so the password appears in the log; a trust store holds only public certificates, so use a password that is not used anywhere else.
+The chart mounts the Secret key read-only at `/opt/mcp/truststore` and passes the location and password to the JVM through `JDK_JAVA_OPTIONS`. The password must not contain whitespace. The JVM prints `JDK_JAVA_OPTIONS` to the container log at startup, so the password appears in the log; a trust store holds only public certificates, so use a password that is not used anywhere else.
 
 ### Enabling bearer mode
 
@@ -405,23 +339,17 @@ The chart mounts the Secret key read-only at `/opt/mcp/truststore` and passes th
    - Autopilot debug logs (`MCP-HEADERS`, with credential values redacted) show `Authorization` on MCP calls, and no requests lack an operator. A request without an operator cannot obtain a token and fails in bearer mode.
    - The `X-Pega-Host` values that Autopilot sends are bare `https://` origins on the planned `allowedHosts`.
    - The Pega certificate is trusted by a standard JVM, or a trust store Secret is ready.
-   - In exchange mode, the exchange client and its Secret exist.
-4. **Enable bearer mode** in one `helm upgrade`: set `auth.enabled: true`, `auth.mcpBaseUrl`, the token-mode settings, `allowedHosts` and, if needed, `trustStore`, and keep `ingress.enabled: false`. The Deployment rolls one pod at a time. Upgraded Autopilot releases send both credential headers, so old and new pods both serve Autopilot during the rollout.
+4. **Enable bearer mode** in one `helm upgrade`: set `auth.enabled: true`, `auth.mcpBaseUrl`, `allowedHosts` and, if needed, `trustStore`, and keep `ingress.enabled: false`. The Deployment rolls one pod at a time. Upgraded Autopilot releases send both credential headers, so old and new pods both serve Autopilot during the rollout.
 5. **Verify** an Autopilot turn that calls a rules tool. Readiness checks do not call Pega, so this is the functional check.
-6. **Onboard external clients.** In passthrough mode, register the AI client in Pega and add its client ID to `auth.passthrough.audiences`. In exchange mode, register MCP and its clients in the IdP, configure the Pega JWT bearer client, and confirm the operator mapping. Then set `ingress.enabled: true`.
+6. **Onboard external clients.** Register the AI client in Pega and add its client ID to `auth.audiences`. Then set `ingress.enabled: true`.
 
 To **roll back**, set `ingress.enabled: false` and `auth.enabled: false` in one `helm upgrade`, or use `helm rollback`. MCP returns to trusted-header mode. Do not roll Autopilot back to a release that does not send bearer tokens while `auth.enabled` is `true`.
 
-To **change the token mode** later, run one `helm upgrade`. Every external client must sign in again with the new authorization server. Autopilot is unaffected because the chart accepts its client in both modes.
-
 ### Operations
 
-- **Exchange client secret rotation:** MCP reads the secret at startup. Update the Secret, then restart the Deployment with `kubectl rollout restart deployment/infinity-rules-mcp-service -n <namespace>`.
-- **IdP key rotation:** handled by issuer discovery. A pinned `jwksUri` must keep serving the current keys.
-- **Adding a Pega host:** add it to `allowedHosts` and upgrade; the pods restart. In exchange mode, the new host also needs the JWT bearer client registration.
-- **Network:** in exchange mode, egress controls and any proxy must allow the IdP as well as Pega.
+- **Adding a Pega host:** add it to `allowedHosts` and upgrade; the pods restart.
 - **In-cluster traffic:** Autopilot sends bearer tokens to MCP over cluster HTTP, as it sends trusted headers today. Restrict access with a service mesh or NetworkPolicy.
-- **Exchange tuning:** `PEGA_EXCHANGE_CACHE_TTL` (default `30m`) and `PEGA_EXCHANGE_FAILURE_TTL` (default `60s`) can be set with `extraEnv`. In passthrough mode, the built-in default OAuth client of MCP is also accepted; to replace it with your AI-client registration, set `PEGA_OAUTH_CLIENT_ID` with `extraEnv`.
+- **Default OAuth client:** the built-in default OAuth client of MCP is also accepted. To replace it with your AI-client registration, set `PEGA_OAUTH_CLIENT_ID` with `extraEnv`.
 
 ### Troubleshooting
 
@@ -432,10 +360,9 @@ To **change the token mode** later, run one `helm upgrade`. Every external clien
 | Autopilot tool calls fail with `401` | Autopilot does not send `Authorization: Bearer`, or the request has no operator. |
 | `400 missing_pega_host` | The caller did not send `X-Pega-Host`. |
 | `403 pega_host_rejected` | The `X-Pega-Host` value is not a bare `https://` origin on `allowedHosts`. |
-| `401 invalid_token` | The token audience, issuer, or signature does not match: for example, a Pega client that is not in `auth.passthrough.audiences`, a token from another Pega host, or an IdP token with the wrong audience. |
-| `401` with "The Pega instance rejected the token exchange" | The Pega JWT bearer client or operator mapping rejected the IdP token. MCP retries after 60 seconds. |
-| `503 idp_trust_unavailable` or `503 pega_trust_unavailable` | MCP cannot retrieve signing keys from the IdP or the Pega host. Check egress, the proxy settings, and TLS trust. |
-| TLS errors such as `PKIX path building failed` in the MCP log | The Pega or IdP certificate is not trusted. Configure `trustStore`. |
+| `401 invalid_token` | The token audience, issuer, or signature does not match: for example, a Pega client that is not in `auth.audiences` or a token from another Pega host. |
+| `503 pega_trust_unavailable` | MCP cannot retrieve signing keys from the Pega host. Check egress, the proxy settings, and TLS trust. |
+| TLS errors such as `PKIX path building failed` in the MCP log | The Pega certificate is not trusted. Configure `trustStore`. |
 | External clients time out or see interrupted responses | The ingress read timeout is too short. |
 
 ## Provider credentials

@@ -169,97 +169,52 @@ Infinity Rules MCP: host name of infinityRulesMcp.auth.mcpBaseUrl, used for the 
 {{- end -}}
 
 {{/*
-Infinity Rules MCP: JVM options for the trust store, rendered into JDK_JAVA_OPTIONS. Empty when no trust store is set.
-$(MCP_TRUSTSTORE_PASSWORD) is expanded by Kubernetes from the variable declared before JDK_JAVA_OPTIONS.
-*/}}
-{{- define "infinityRulesMcp.jdkJavaOptions" -}}
-{{- $trustStore := .Values.infinityRulesMcp.trustStore -}}
-{{- if $trustStore.secretName -}}
-{{- $options := list (printf "-Djavax.net.ssl.trustStore=/opt/mcp/truststore/%s" $trustStore.key) (printf "-Djavax.net.ssl.trustStoreType=%s" $trustStore.type) -}}
-{{- if $trustStore.passwordKey -}}
-{{- $options = append $options "-Djavax.net.ssl.trustStorePassword=$(MCP_TRUSTSTORE_PASSWORD)" -}}
-{{- end -}}
-{{- join " " $options -}}
-{{- end -}}
-{{- end -}}
-
-{{/*
 Infinity Rules MCP: environment variables added in bearer mode (infinityRulesMcp.auth.enabled), after the
-variables shared with trusted-header mode. Only the active token mode's variables are rendered.
+variables shared with trusted-header mode. Callers present Pega access tokens, which MCP passes to Pega.
 */}}
 {{- define "infinityRulesMcp.bearerEnv" -}}
 {{- $mcp := .Values.infinityRulesMcp -}}
 {{- $auth := $mcp.auth -}}
-{{- /* Autopilot calls MCP with Pega tokens issued to this client, so they are accepted in both token modes. */ -}}
+{{- /* Autopilot calls MCP with Pega tokens issued to this client, so they are always accepted. */ -}}
 {{- $autopilotClientId := "26383066777993846573" -}}
 - name: PEGA_INBOUND_AUTH
   value: "bearer"
 - name: PEGA_TOKEN_MODE
-  value: {{ $auth.tokenMode | quote }}
+  value: "passthrough"
 - name: MCP_PUBLIC_URL
   value: {{ trimSuffix "/" (toString $auth.mcpBaseUrl) | quote }}
 - name: PEGA_ALLOWED_HOSTS
   value: {{ join "," $mcp.allowedHosts | quote }}
 - name: SERVER_MAX_HTTP_REQUEST_HEADER_SIZE
   value: "16KB"
-{{- if eq $auth.tokenMode "exchange" }}
-{{- $exchange := $auth.exchange }}
-- name: PEGA_EXCHANGE_ISSUER
-  value: {{ $exchange.issuer | quote }}
-{{- with $exchange.jwksUri }}
-- name: PEGA_EXCHANGE_JWKS_URI
-  value: {{ . | quote }}
-- name: PEGA_EXCHANGE_DISCOVERY
-  value: "false"
-{{- end }}
-{{- with $exchange.audience }}
-- name: PEGA_EXCHANGE_AUDIENCE
-  value: {{ . | quote }}
-{{- end }}
-- name: PEGA_EXCHANGE_ALGS
-  value: {{ join "," $exchange.algorithms | quote }}
-- name: PEGA_EXCHANGE_CLIENT_ID
-  value: {{ toString $exchange.clientId | quote }}
-- name: PEGA_EXCHANGE_CLIENT_AUTH_METHOD
-  value: {{ $exchange.clientAuthMethod | quote }}
-{{- with $exchange.clientSecret.name }}
-- name: PEGA_EXCHANGE_CLIENT_SECRET
-  valueFrom:
-    secretKeyRef:
-      name: {{ . | quote }}
-      key: {{ $exchange.clientSecret.key | quote }}
-{{- end }}
-- name: PEGA_EXCHANGE_INTERNAL_AUDIENCES
-  value: {{ $autopilotClientId | quote }}
-{{- else }}
 - name: PEGA_TOKEN_AUDIENCES
-  value: {{ prepend (default (list) $auth.passthrough.audiences) $autopilotClientId | uniq | join "," | quote }}
-{{- end }}
-{{- if and $mcp.trustStore.secretName $mcp.trustStore.passwordKey }}
+  value: {{ prepend (default (list) $auth.audiences) $autopilotClientId | uniq | join "," | quote }}
+{{- with $mcp.trustStore }}
+{{- if .secretName }}
+{{- $options := printf "-Djavax.net.ssl.trustStore=/opt/mcp/truststore/%s" .key }}
+{{- if .passwordKey }}
+{{- /* Kubernetes expands $(MCP_TRUSTSTORE_PASSWORD) because the variable is declared before JDK_JAVA_OPTIONS. */}}
+{{- $options = print $options " -Djavax.net.ssl.trustStorePassword=$(MCP_TRUSTSTORE_PASSWORD)" }}
 - name: MCP_TRUSTSTORE_PASSWORD
   valueFrom:
     secretKeyRef:
-      name: {{ $mcp.trustStore.secretName | quote }}
-      key: {{ $mcp.trustStore.passwordKey | quote }}
+      name: {{ .secretName | quote }}
+      key: {{ .passwordKey | quote }}
 {{- end }}
-{{- with include "infinityRulesMcp.jdkJavaOptions" . }}
 - name: JDK_JAVA_OPTIONS
-  value: {{ . | quote }}
+  value: {{ $options | quote }}
+{{- end }}
 {{- end }}
 {{- range $mcp.extraEnv }}
 - name: {{ .name | quote }}
   {{- if not (kindIs "invalid" .value) }}
   value: {{ toString .value | quote }}
   {{- end }}
-  {{- with .valueFrom }}
-  valueFrom:
-    {{- toYaml . | nindent 4 }}
-  {{- end }}
 {{- end }}
 {{- end -}}
 
 {{/*
-Infinity Rules MCP: fails rendering on unsafe or inconsistent values. Rule IDs match the chart design document.
+Infinity Rules MCP: fails rendering on unsafe or inconsistent values.
 Called from the MCP Deployment, which renders only when enabled and infinityRulesMcp.enabled are true.
 */}}
 {{- define "infinityRulesMcp.validate" -}}
@@ -268,20 +223,17 @@ Called from the MCP Deployment, which renders only when enabled and infinityRule
 {{- $prefix := "infinity-rules-mcp: " -}}
 {{- $hostPattern := `^[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?)*$` -}}
 
-{{- /* V1 */ -}}
 {{- if and $mcp.ingress.enabled (not $auth.enabled) -}}
 {{- fail (print $prefix "infinityRulesMcp.ingress requires infinityRulesMcp.auth.enabled; trusted-header mode must not be exposed") -}}
 {{- end -}}
 
 {{- if $auth.enabled -}}
 
-{{- /* V2 */ -}}
 {{- $image := toString .Values.docker.infinityRulesMcp.image -}}
 {{- if or (not (trim $image)) (hasPrefix "YOUR_" $image) -}}
 {{- fail (print $prefix "docker.infinityRulesMcp.image is required") -}}
 {{- end -}}
 
-{{- /* V3 */ -}}
 {{- if or (not $mcp.allowedHosts) (not (kindIs "slice" $mcp.allowedHosts)) -}}
 {{- fail (print $prefix "infinityRulesMcp.allowedHosts must list bare host names") -}}
 {{- end -}}
@@ -291,17 +243,10 @@ Called from the MCP Deployment, which renders only when enabled and infinityRule
 {{- end -}}
 {{- end -}}
 
-{{- /* V4 */ -}}
 {{- if not (regexMatch `^https://(\[[0-9A-Fa-f:.]+\]|[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?)(:[0-9]{1,5})?/?$` (toString $auth.mcpBaseUrl)) -}}
 {{- fail (print $prefix "infinityRulesMcp.auth.mcpBaseUrl must be an https URL without a path") -}}
 {{- end -}}
 
-{{- /* V5 */ -}}
-{{- if not (has $auth.tokenMode (list "passthrough" "exchange")) -}}
-{{- fail (print $prefix "infinityRulesMcp.auth.tokenMode must be passthrough or exchange") -}}
-{{- end -}}
-
-{{- /* V6 */ -}}
 {{- if $mcp.ingress.enabled -}}
 {{- $publicHost := include "infinityRulesMcp.publicHost" . -}}
 {{- if or (not (regexMatch $hostPattern $publicHost)) (regexMatch `^[0-9.]+$` $publicHost) -}}
@@ -309,28 +254,27 @@ Called from the MCP Deployment, which renders only when enabled and infinityRule
 {{- end -}}
 {{- end -}}
 
-{{- /* V14: also rejects unquoted numeric IDs, which YAML turns into imprecise floating-point numbers. */ -}}
-{{- $audiences := $auth.passthrough.audiences -}}
+{{- /* Also rejects unquoted numeric IDs, which YAML turns into imprecise floating-point numbers. */ -}}
+{{- $audiences := $auth.audiences -}}
 {{- if and $audiences (not (kindIs "slice" $audiences)) -}}
-{{- fail (print $prefix "infinityRulesMcp.auth.passthrough.audiences must be a list") -}}
+{{- fail (print $prefix "infinityRulesMcp.auth.audiences must be a list") -}}
 {{- end -}}
 {{- range $audiences -}}
 {{- if kindIs "float64" . -}}
-{{- fail (print $prefix "infinityRulesMcp.auth.passthrough.audiences must be quoted strings, for example \"26383066777993846573\"") -}}
+{{- fail (print $prefix "infinityRulesMcp.auth.audiences must be quoted strings, for example \"26383066777993846573\"") -}}
 {{- end -}}
 {{- if or (kindIs "invalid" .) (not (regexMatch `^[^,\s]+$` (toString .))) -}}
-{{- fail (print $prefix "infinityRulesMcp.auth.passthrough.audiences must not contain commas or whitespace") -}}
+{{- fail (print $prefix "infinityRulesMcp.auth.audiences must not contain commas or whitespace") -}}
 {{- end -}}
 {{- end -}}
 
-{{- /* V12 */ -}}
 {{- $trustStore := $mcp.trustStore -}}
-{{- if or (not (has (toString $trustStore.type) (list "PKCS12" "JKS"))) (and $trustStore.passwordKey (not $trustStore.secretName)) (and $trustStore.secretName (not $trustStore.key)) -}}
+{{- if or (and $trustStore.passwordKey (not $trustStore.secretName)) (and $trustStore.secretName (not $trustStore.key)) -}}
 {{- fail (print $prefix "infinityRulesMcp.trustStore is invalid") -}}
 {{- end -}}
 
-{{- /* V13: names are compared as Spring maps them to properties, so pega.inbound-auth matches PEGA_INBOUND_AUTH. */ -}}
-{{- $managed := list "SERVER_PORT" "PEGA_SKILLS_PATH" "HTTP_PROXY_HOST" "HTTP_PROXY_PORT" "HTTP_PROXY_USERNAME" "HTTP_PROXY_PASSWORD" "NO_PROXY" "POD_NAMESPACE" "POD_NAME" "PEGA_INBOUND_AUTH" "PEGA_TOKEN_MODE" "MCP_PUBLIC_URL" "PEGA_ALLOWED_HOSTS" "SERVER_MAX_HTTP_REQUEST_HEADER_SIZE" "MCP_TRUSTSTORE_PASSWORD" "JDK_JAVA_OPTIONS" "PEGA_TOKEN_AUDIENCES" "PEGA_EXCHANGE_ISSUER" "PEGA_EXCHANGE_JWKS_URI" "PEGA_EXCHANGE_DISCOVERY" "PEGA_EXCHANGE_AUDIENCE" "PEGA_EXCHANGE_ALGS" "PEGA_EXCHANGE_CLIENT_ID" "PEGA_EXCHANGE_CLIENT_AUTH_METHOD" "PEGA_EXCHANGE_CLIENT_SECRET" "PEGA_EXCHANGE_INTERNAL_AUDIENCES" "PEGA_BASE_URL" "PEGA_ALLOW_INSECURE_HTTP" "PEGA_HTTP_TRUST_ALL_TLS" "SPRING_PROFILES_ACTIVE" "JAVA_TOOL_OPTIONS" "SPRING_APPLICATION_JSON" -}}
+{{- /* Names are compared as Spring maps them to properties, so pega.inbound-auth matches PEGA_INBOUND_AUTH. */ -}}
+{{- $managed := list "SERVER_PORT" "PEGA_SKILLS_PATH" "HTTP_PROXY_HOST" "HTTP_PROXY_PORT" "HTTP_PROXY_USERNAME" "HTTP_PROXY_PASSWORD" "NO_PROXY" "POD_NAMESPACE" "POD_NAME" "PEGA_INBOUND_AUTH" "PEGA_TOKEN_MODE" "MCP_PUBLIC_URL" "PEGA_ALLOWED_HOSTS" "SERVER_MAX_HTTP_REQUEST_HEADER_SIZE" "MCP_TRUSTSTORE_PASSWORD" "JDK_JAVA_OPTIONS" "PEGA_TOKEN_AUDIENCES" "PEGA_BASE_URL" "PEGA_ALLOW_INSECURE_HTTP" "PEGA_HTTP_TRUST_ALL_TLS" "SPRING_PROFILES_ACTIVE" "JAVA_TOOL_OPTIONS" "SPRING_APPLICATION_JSON" -}}
 {{- if and $mcp.extraEnv (not (kindIs "slice" $mcp.extraEnv)) -}}
 {{- fail (print $prefix "infinityRulesMcp.extraEnv must be a list of name and value entries") -}}
 {{- end -}}
@@ -340,47 +284,6 @@ Called from the MCP Deployment, which renders only when enabled and infinityRule
 {{- end -}}
 {{- if has (toString .name | upper | replace "." "_" | replace "-" "_") $managed -}}
 {{- fail (printf "%sinfinityRulesMcp.extraEnv %s is managed by the chart" $prefix .name) -}}
-{{- end -}}
-{{- end -}}
-
-{{- if eq $auth.tokenMode "exchange" -}}
-{{- $exchange := $auth.exchange -}}
-
-{{- /* V7 */ -}}
-{{- $issuer := toString $exchange.issuer -}}
-{{- if or (not (regexMatch `^https://[^/?#@\s]+(/[^?#\s]*)?$` $issuer)) (not (urlParse $issuer).hostname) -}}
-{{- fail (print $prefix "infinityRulesMcp.auth.exchange.issuer must be an https URL") -}}
-{{- end -}}
-
-{{- /* V8 */ -}}
-{{- if kindIs "float64" $exchange.clientId -}}
-{{- fail (print $prefix "infinityRulesMcp.auth.exchange.clientId must be a quoted string") -}}
-{{- end -}}
-{{- if or (kindIs "invalid" $exchange.clientId) (not (trim (toString $exchange.clientId))) -}}
-{{- fail (print $prefix "infinityRulesMcp.auth.exchange.clientId is required") -}}
-{{- end -}}
-
-{{- /* V9 */ -}}
-{{- with $exchange.jwksUri -}}
-{{- if or (not (regexMatch `^https://[^/?#@\s]+([/?][^#\s]*)?$` (toString .))) (not (urlParse (toString .)).hostname) -}}
-{{- fail (print $prefix "infinityRulesMcp.auth.exchange.jwksUri must be an https URL") -}}
-{{- end -}}
-{{- end -}}
-
-{{- /* V10 */ -}}
-{{- if or (not $exchange.algorithms) (not (kindIs "slice" $exchange.algorithms)) -}}
-{{- fail (print $prefix "infinityRulesMcp.auth.exchange.algorithms is invalid") -}}
-{{- end -}}
-{{- range $exchange.algorithms -}}
-{{- if not (regexMatch `^(RS|PS|ES)(256|384|512)$` (toString .)) -}}
-{{- fail (print $prefix "infinityRulesMcp.auth.exchange.algorithms is invalid") -}}
-{{- end -}}
-{{- end -}}
-{{- if not (has $exchange.clientAuthMethod (list "client_secret_post" "client_secret_basic")) -}}
-{{- fail (print $prefix "infinityRulesMcp.auth.exchange.clientAuthMethod is invalid") -}}
-{{- end -}}
-{{- if and $exchange.clientSecret.name (not $exchange.clientSecret.key) -}}
-{{- fail (print $prefix "infinityRulesMcp.auth.exchange.clientSecret.key is invalid") -}}
 {{- end -}}
 {{- end -}}
 
